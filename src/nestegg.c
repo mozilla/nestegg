@@ -1976,6 +1976,7 @@ ne_read_block(nestegg * ctx, uint64_t block_id, uint64_t block_size, nestegg_pac
            encoding_type, encryption_algo, encryption_mode;
   unsigned int i, lacing, track;
   uint8_t signal_byte, keyframe = NESTEGG_PACKET_HAS_KEYFRAME_UNKNOWN, j = 0;
+  uint32_t previous_offset;
   size_t consumed = 0, data_size, encryption_size;
 
   *data = NULL;
@@ -2201,6 +2202,24 @@ ne_read_block(nestegg * ctx, uint64_t block_id, uint64_t block_size, nestegg_pac
       return -1;
     }
     data_size = frame_sizes[i] - encryption_size;
+    /* The partition offsets are byte offsets into the frame payload reported
+       by nestegg_packet_data, and the clear/encrypted sections they delimit
+       run in order, so an offset past the payload or behind its predecessor
+       describes a range outside the frame.  Reject the block rather than
+       reporting offsets the caller cannot use. */
+    if (f->frame_encryption && f->frame_encryption->partition_offsets) {
+      previous_offset = 0;
+      for (j = 0; j < f->frame_encryption->num_partitions; ++j) {
+        if (f->frame_encryption->partition_offsets[j] < previous_offset ||
+            f->frame_encryption->partition_offsets[j] > data_size) {
+          ctx->log(ctx, NESTEGG_LOG_ERROR, "Invalid encryption partition offset");
+          ne_free_frame(f);
+          nestegg_free_packet(pkt);
+          return -1;
+        }
+        previous_offset = f->frame_encryption->partition_offsets[j];
+      }
+    }
     /* Encryption parsed */
     f->data = ne_alloc(data_size);
     if (!f->data) {
