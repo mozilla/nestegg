@@ -190,7 +190,11 @@ test(char const * path, int64_t read_limit, int resume, int fuzz)
     }
     switch (type) {
     case NESTEGG_TRACK_VIDEO:
-      nestegg_track_video_params(ctx, i, &vparams);
+      if (nestegg_track_video_params(ctx, i, &vparams) != 0) {
+        if (!fuzz)
+          printf("video params error\n");
+        break;
+      }
       if (!fuzz) {
         printf("%u %u %u %u %u %u %u %u %u %u",
                vparams.stereo_mode, vparams.width, vparams.height,
@@ -244,7 +248,11 @@ test(char const * path, int64_t read_limit, int resume, int fuzz)
       }
       break;
     case NESTEGG_TRACK_AUDIO:
-      nestegg_track_audio_params(ctx, i, &aparams);
+      if (nestegg_track_audio_params(ctx, i, &aparams) != 0) {
+        if (!fuzz)
+          printf("audio params error\n");
+        break;
+      }
       if (!fuzz) {
         printf("%f %u %u %llu %llu\n",
                aparams.rate, aparams.channels, aparams.depth,

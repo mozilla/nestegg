@@ -37,6 +37,7 @@ MEDIA="
   zerolen_repeat.webm
   zerolen_blockaddid.webm
   pcm.mkv
+  oversized_track_params.webm
 "
 
 # Test normal and short-read callback behavior.

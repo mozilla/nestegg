@@ -5,6 +5,7 @@
  * accompanying file LICENSE for details.
  */
 #include <assert.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1198,6 +1199,19 @@ ne_get_uint(struct ebml_type type, uint64_t * value)
   return 0;
 }
 
+/* Assign a uint64 element value to an unsigned int API field, rejecting
+   values that would truncate (e.g. a PixelWidth of 2^32 + 1 reporting
+   a width of 1 to callers that size buffers from it). */
+static int
+ne_assign_uint(unsigned int * field, uint64_t value)
+{
+  if (value > UINT_MAX)
+    return -1;
+
+  *field = (unsigned int) value;
+  return 0;
+}
+
 static int
 ne_get_float(struct ebml_type type, double * value)
 {
@@ -2035,6 +2049,14 @@ ne_read_block(nestegg * ctx, uint64_t block_id, uint64_t block_size, nestegg_pac
   }
 
   if (frames > 256)
+    return -1;
+
+  /* The block header must fit inside the declared block size, or the
+     frame size computations below underflow (block_size - consumed
+     wraps to a near-2^64 value whose total also wraps back to
+     block_size, defeating the total check).  ne_read_block_lacing
+     already rejects this case. */
+  if (consumed > block_size)
     return -1;
 
   switch (lacing) {
@@ -3164,28 +3186,33 @@ nestegg_track_video_params(nestegg * ctx, unsigned int track,
        value == NESTEGG_VIDEO_STEREO_RIGHT_LEFT))
     params->stereo_mode = value;
 
-  if (ne_get_uint(entry->video.alpha_mode, &value) == 0)
-    params->alpha_mode = value;
-
-  if (ne_get_uint(entry->video.pixel_width, &value) != 0)
+  if (ne_get_uint(entry->video.alpha_mode, &value) == 0 &&
+      ne_assign_uint(&params->alpha_mode, value) != 0)
     return -1;
-  params->width = value;
 
-  if (ne_get_uint(entry->video.pixel_height, &value) != 0)
+  if (ne_get_uint(entry->video.pixel_width, &value) != 0 ||
+      ne_assign_uint(&params->width, value) != 0)
     return -1;
-  params->height = value;
 
-  if (ne_get_uint(entry->video.pixel_crop_bottom, &value) == 0)
-    params->crop_bottom = value;
+  if (ne_get_uint(entry->video.pixel_height, &value) != 0 ||
+      ne_assign_uint(&params->height, value) != 0)
+    return -1;
 
-  if (ne_get_uint(entry->video.pixel_crop_top, &value) == 0)
-    params->crop_top = value;
+  if (ne_get_uint(entry->video.pixel_crop_bottom, &value) == 0 &&
+      ne_assign_uint(&params->crop_bottom, value) != 0)
+    return -1;
 
-  if (ne_get_uint(entry->video.pixel_crop_left, &value) == 0)
-    params->crop_left = value;
+  if (ne_get_uint(entry->video.pixel_crop_top, &value) == 0 &&
+      ne_assign_uint(&params->crop_top, value) != 0)
+    return -1;
 
-  if (ne_get_uint(entry->video.pixel_crop_right, &value) == 0)
-    params->crop_right = value;
+  if (ne_get_uint(entry->video.pixel_crop_left, &value) == 0 &&
+      ne_assign_uint(&params->crop_left, value) != 0)
+    return -1;
+
+  if (ne_get_uint(entry->video.pixel_crop_right, &value) == 0 &&
+      ne_assign_uint(&params->crop_right, value) != 0)
+    return -1;
 
   /* DisplayWidth and DisplayHeight default to PixelWidth and PixelHeight.  A
      derived default is not representable in the element descriptors, which
@@ -3195,34 +3222,43 @@ nestegg_track_video_params(nestegg * ctx, unsigned int track,
      DisplayUnit is 0; nestegg reports the uncropped size. */
   value = params->width;
   ne_get_uint(entry->video.display_width, &value);
-  params->display_width = value;
+  if (ne_assign_uint(&params->display_width, value) != 0)
+    return -1;
 
   value = params->height;
   ne_get_uint(entry->video.display_height, &value);
-  params->display_height = value;
+  if (ne_assign_uint(&params->display_height, value) != 0)
+    return -1;
 
-  if (ne_get_uint(entry->video.colour.matrix_coefficients, &value) == 0)
-    params->matrix_coefficients = value;
+  if (ne_get_uint(entry->video.colour.matrix_coefficients, &value) == 0 &&
+      ne_assign_uint(&params->matrix_coefficients, value) != 0)
+    return -1;
 
-  if (ne_get_uint(entry->video.colour.range, &value) == 0)
-    params->range = value;
+  if (ne_get_uint(entry->video.colour.range, &value) == 0 &&
+      ne_assign_uint(&params->range, value) != 0)
+    return -1;
 
-  if (ne_get_uint(entry->video.colour.transfer_characteristics, &value) == 0)
-    params->transfer_characteristics = value;
+  if (ne_get_uint(entry->video.colour.transfer_characteristics, &value) == 0 &&
+      ne_assign_uint(&params->transfer_characteristics, value) != 0)
+    return -1;
 
-  if (ne_get_uint(entry->video.colour.primaries, &value) == 0)
-    params->primaries = value;
+  if (ne_get_uint(entry->video.colour.primaries, &value) == 0 &&
+      ne_assign_uint(&params->primaries, value) != 0)
+    return -1;
 
   value = 0;
   ne_get_uint(entry->video.colour.max_cll, &value);
-  params->max_cll = value;
+  if (ne_assign_uint(&params->max_cll, value) != 0)
+    return -1;
 
   value = 0;
   ne_get_uint(entry->video.colour.max_fall, &value);
-  params->max_fall = value;
+  if (ne_assign_uint(&params->max_fall, value) != 0)
+    return -1;
 
-  if (ne_get_uint(entry->video.projection.type, &value) == 0)
-    params->projection_type = value;
+  if (ne_get_uint(entry->video.projection.type, &value) == 0 &&
+      ne_assign_uint(&params->projection_type, value) != 0)
+    return -1;
 
   if (ne_get_float(entry->video.projection.pose_yaw, &fvalue) == 0)
     params->projection_pose_yaw = fvalue;
@@ -3293,16 +3329,20 @@ nestegg_track_audio_params(nestegg * ctx, unsigned int track,
     return -1;
 
   ne_get_float(entry->audio.sampling_frequency, &params->rate);
+  if (!isfinite(params->rate) || params->rate <= 0)
+    return -1;
 
-  if (ne_get_uint(entry->audio.channels, &value) == 0)
-    params->channels = value;
+  if (ne_get_uint(entry->audio.channels, &value) == 0 &&
+      ne_assign_uint(&params->channels, value) != 0)
+    return -1;
 
   /* BitDepth has no declared default; 16 is nestegg API policy.  The
      descriptor marks it DESC_FLAG_ACCESSOR_DEFAULT so that a zero-length
      BitDepth reads back as 16 too, rather than as an out-of-range 0. */
   value = 16;
   ne_get_uint(entry->audio.bit_depth, &value);
-  params->depth = value;
+  if (ne_assign_uint(&params->depth, value) != 0)
+    return -1;
 
   if (ne_get_uint(entry->codec_delay, &value) == 0)
     params->codec_delay = value;
