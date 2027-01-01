@@ -441,6 +441,7 @@ struct saved_state {
   int64_t stream_offset;
   uint64_t last_id;
   uint64_t last_size;
+  uint64_t last_size_length;
   int last_valid;
 };
 
@@ -482,6 +483,7 @@ struct nestegg {
   struct pool_ctx * alloc_pool;
   uint64_t last_id;
   uint64_t last_size;
+  uint64_t last_size_length;
   int last_valid;
   struct list_node * ancestor;
   struct ebml ebml;
@@ -1321,6 +1323,7 @@ ne_ctx_save(nestegg * ctx, struct saved_state * s)
     return -1;
   s->last_id = ctx->last_id;
   s->last_size = ctx->last_size;
+  s->last_size_length = ctx->last_size_length;
   s->last_valid = ctx->last_valid;
   return 0;
 }
@@ -1341,12 +1344,14 @@ ne_ctx_restore(nestegg * ctx, struct saved_state * s)
     return -1;
   ctx->last_id = s->last_id;
   ctx->last_size = s->last_size;
+  ctx->last_size_length = s->last_size_length;
   ctx->last_valid = s->last_valid;
   return 0;
 }
 
 static int
-ne_peek_element(nestegg * ctx, uint64_t * id, uint64_t * size)
+ne_peek_element(nestegg * ctx, uint64_t * id, uint64_t * size,
+                uint64_t * size_length)
 {
   int r;
 
@@ -1355,6 +1360,8 @@ ne_peek_element(nestegg * ctx, uint64_t * id, uint64_t * size)
       *id = ctx->last_id;
     if (size)
       *size = ctx->last_size;
+    if (size_length)
+      *size_length = ctx->last_size_length;
     return 1;
   }
 
@@ -1362,7 +1369,7 @@ ne_peek_element(nestegg * ctx, uint64_t * id, uint64_t * size)
   if (r != 1)
     return r;
 
-  r = ne_read_vint(&ctx->io, &ctx->last_size, NULL);
+  r = ne_read_vint(&ctx->io, &ctx->last_size, &ctx->last_size_length);
   if (r != 1)
     return r;
 
@@ -1370,6 +1377,8 @@ ne_peek_element(nestegg * ctx, uint64_t * id, uint64_t * size)
     *id = ctx->last_id;
   if (size)
     *size = ctx->last_size;
+  if (size_length)
+    *size_length = ctx->last_size_length;
 
   ctx->last_valid = 1;
 
@@ -1377,17 +1386,24 @@ ne_peek_element(nestegg * ctx, uint64_t * id, uint64_t * size)
 }
 
 static int
-ne_read_element(nestegg * ctx, uint64_t * id, uint64_t * size)
+ne_read_element_with_size_length(nestegg * ctx, uint64_t * id, uint64_t * size,
+                                 uint64_t * size_length)
 {
   int r;
 
-  r = ne_peek_element(ctx, id, size);
+  r = ne_peek_element(ctx, id, size, size_length);
   if (r != 1)
     return r;
 
   ctx->last_valid = 0;
 
   return 1;
+}
+
+static int
+ne_read_element(nestegg * ctx, uint64_t * id, uint64_t * size)
+{
+  return ne_read_element_with_size_length(ctx, id, size, NULL);
 }
 
 static int
@@ -1535,7 +1551,7 @@ ne_parse(nestegg * ctx, struct ebml_element_desc * top_level, int64_t max_offset
         break;
       }
     }
-    r = ne_peek_element(ctx, &id, &size);
+    r = ne_peek_element(ctx, &id, &size, NULL);
     if (r != 1)
       break;
     peeked_id = id;
@@ -1611,7 +1627,7 @@ static int
 ne_peek_element_id(nestegg * ctx, void * userdata)
 {
   uint64_t * id = userdata;
-  return ne_peek_element(ctx, id, NULL);
+  return ne_peek_element(ctx, id, NULL, NULL);
 }
 
 struct ne_parse_args {
@@ -4110,23 +4126,21 @@ ne_sum_block_or_group(nestegg * ctx, uint64_t id, uint64_t size, uint64_t * fram
   return 1;
 }
 
-/* Returns non-zero if 'size' equals the EBML unknown-size pattern for any VINT
-   length. Patterns (data bits all 1): 0x7F, 0x3FFF, 0x1FFFFF, 0x0FFFFFFF,
-   0x07FFFFFFFF, 0x03FFFFFFFFFF, 0x01FFFFFFFFFFFF, 0x00FFFFFFFFFFFFFF. */
+/* Returns non-zero if 'size', read as a VINT of 'length' bytes, is the EBML
+   unknown-size pattern for that length (data bits all 1). The length matters:
+   a known size may be encoded non-minimally, e.g. 127 in two bytes (40 7F)
+   is not unknown, while 127 in one byte (FF) is. */
 static int
-ne_size_is_unknown(uint64_t size)
+ne_size_is_unknown(uint64_t size, uint64_t length)
 {
-  int len;
-  for (len = 1; len <= 8; ++len) {
-    uint64_t mask;
-    if (len == 8)
-      mask = 0x00FFFFFFFFFFFFFFULL;  /* 56 data bits = all ones */
-    else
-      mask = (1ULL << (7 * len)) - 1ULL; /* 7 data bits per byte */
-    if (size == mask)
-      return 1;
-  }
-  return 0;
+  uint64_t mask;
+  if (length < 1 || length > 8)
+    return 0;
+  if (length == 8)
+    mask = 0x00FFFFFFFFFFFFFFULL;  /* 56 data bits = all ones */
+  else
+    mask = (1ULL << (7 * length)) - 1ULL; /* 7 data bits per byte */
+  return size == mask;
 }
 
 /* Read ONE Cluster and return the sum of frames of ALL SimpleBlock/Block in it.
@@ -4136,7 +4150,7 @@ static int
 ne_read_cluster_frames_count(nestegg * ctx, uint64_t * frames_out)
 {
   int r;
-  uint64_t id, size;
+  uint64_t id, size, size_length;
   int64_t cluster_end;
   uint64_t totalFrames;
 
@@ -4144,7 +4158,7 @@ ne_read_cluster_frames_count(nestegg * ctx, uint64_t * frames_out)
 
   /* Find the next Cluster at the top level. */
   for (;;) {
-    r = ne_read_element(ctx, &id, &size);
+    r = ne_read_element_with_size_length(ctx, &id, &size, &size_length);
     if (r == 0)
       return 0; /* EOS before any Cluster */
     if (r != 1)
@@ -4160,11 +4174,11 @@ ne_read_cluster_frames_count(nestegg * ctx, uint64_t * frames_out)
 
     totalFrames = 0;
 
-    if (ne_size_is_unknown(size)) {
+    if (ne_size_is_unknown(size, size_length)) {
       for (;;) {
         uint64_t nid, nsize;
 
-        r = ne_peek_element(ctx, &nid, &nsize);
+        r = ne_peek_element(ctx, &nid, &nsize, NULL);
         if (r == 0)
           break; /* EOS ends the unknown-sized Cluster */
         if (r != 1)
